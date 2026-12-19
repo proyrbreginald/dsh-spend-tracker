@@ -1,6 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none" stroke="#3b6cf6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-  <circle cx="18" cy="18" r="11"/>
-  <path d="M18 11v14"/>
-  <path d="M12.5 11.5 18 18l5.5-6.5"/>
-  <path d="M13 20h10M13 23.5h10"/>
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="spend-card" x1="8" y1="7" x2="26" y2="25" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7FC8FF"/>
+      <stop offset="1" stop-color="#3C57E5"/>
+    </linearGradient>
+    <linearGradient id="spend-coin" x1="22.5" y1="21" x2="28.5" y2="27" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#64F0D6"/>
+      <stop offset="1" stop-color="#28AAC4"/>
+    </linearGradient>
+    <mask id="spend-cutout" maskUnits="userSpaceOnUse" x="0" y="0" width="36" height="36">
+      <rect width="36" height="36" fill="#FFFFFF"/>
+      <circle cx="25.4" cy="24.2" r="6.5" fill="#000000"/>
+    </mask>
+  </defs>
+  <g mask="url(#spend-cutout)">
+    <rect x="7" y="7.5" width="20" height="18.5" rx="4.2" fill="url(#spend-card)"/>
+    <rect x="10.6" y="17.2" width="2.4" height="4.2" rx="1.2" fill="#FFFFFF" fill-opacity="0.9"/>
+    <rect x="14.7" y="14.6" width="2.4" height="6.8" rx="1.2" fill="#FFFFFF"/>
+    <rect x="18.8" y="12" width="2.4" height="9.4" rx="1.2" fill="#FFFFFF" fill-opacity="0.9"/>
+  </g>
+  <circle cx="25.4" cy="24.2" r="5.2" fill="url(#spend-coin)"/>
+  <path d="M23.5 22.1L25.4 24L27.3 22.1M25.4 24V26.7M23.8 24.8H27" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
