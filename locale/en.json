@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Spend tracker",
+    "description": "Adds a Spend page to the left sidebar with today, 7-day, and 30-day token-cost estimates, per-reply turn costs, and the signed-in DeepSeek account balance."
+  }
+}
