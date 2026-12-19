@@ -78,6 +78,10 @@ test('peak boundaries follow Beijing weekdays', () => {
   assert.equal(isPeakTime(iso('2026-12-18T10:00:00Z'), options), false)
   assert.equal(isPeakTime(iso('2026-12-19T02:00:00Z'), options), false)
   assert.equal(isPeakTime(iso('2026-10-01T02:00:00Z'), options), false)
+  assert.equal(isPeakTime(iso('2025-01-29T02:00:00Z'), options), false)
+  assert.equal(isPeakTime(iso('2027-02-08T02:00:00Z'), options), false)
+  assert.equal(isPeakTime(iso('2027-06-09T02:00:00Z'), options), false)
+  assert.equal(isPeakTime(iso('2027-02-15T02:00:00Z'), options), true)
   assert.equal(isPeakTime(iso('2026-12-18T02:01:00Z'), options), true)
 })
 
@@ -85,7 +89,8 @@ test('folds header model, attempt stream usage, and unpriced calls', () => {
   const session = analyzeSession({ id: 'attempts', createdAt: 0 }, [
     { type: 'request/header', time: iso('2026-12-18T02:00:00Z'), data: { header: { config: { provider: 'deepseek-account', model: pro } } } },
     { type: 'turn/start', time: iso('2026-12-18T02:00:00Z'), data: { turn: 1 } },
-    { type: 'assistant/attempt', time: iso('2026-12-18T02:01:00Z'), data: { turn: 1, step: 1, stream: [{ type: 'text', text: 'x' }, { type: 'usage', usage: { outputTokens: 1_000_000 } }] } },
+    { type: 'step/start', time: iso('2026-12-18T02:00:00Z'), data: { turn: 1, step: 1 } },
+    { type: 'assistant/attempt', time: iso('2026-12-18T02:01:00Z'), data: { turn: 1, step: 1, stream: [{ type: 'chunk', time: iso('2026-12-18T02:00:30Z'), chunk: { type: 'text', text: 'x' } }, { type: 'chunk', time: iso('2026-12-18T02:01:00Z'), chunk: { type: 'usage', usage: { outputTokens: 1_000_000 } } }] } },
     { type: 'assistant/message', time: iso('2026-12-18T02:02:00Z'), data: { turn: 1, step: 2, usage: { inputTokens: 1_000_000 } } },
     { type: 'turn/end', time: iso('2026-12-18T02:03:00Z'), data: { turn: 1 } },
     { type: 'request/context', time: iso('2026-12-18T02:04:00Z'), data: { model: 'unpriced-model' } },
@@ -100,6 +105,48 @@ test('folds header model, attempt stream usage, and unpriced calls', () => {
   assert.equal(session.records[2].priced, false)
   close(session.totalCost, 36)
   assert.equal(session.turns.length, 2)
+})
+
+test('prices each attempt at its request start and reads compact chunk usage', () => {
+  const session = analyzeSession({ id: 'attempt-time', createdAt: 0 }, [
+    { type: 'request/context', time: iso('2026-12-18T02:00:00Z'), data: { provider: 'deepseek-account', model: flash } },
+    { type: 'turn/start', time: iso('2026-12-18T02:00:00Z'), data: { turn: 1 } },
+    { type: 'step/start', time: iso('2026-12-18T02:00:00Z'), data: { turn: 1, step: 1 } },
+    { type: 'assistant/attempt', time: iso('2026-12-18T04:01:00Z'), data: { turn: 1, step: 1, stream: [{ type: 'chunk', time: iso('2026-12-18T02:00:30Z'), chunk: { type: 'usage', usage: { outputTokens: 1_000_000 } } }] } },
+    { type: 'llm/retry-started', time: iso('2026-12-18T04:02:00Z'), data: { turn: 1, step: 1, retry: 1 } },
+    { type: 'assistant/message', time: iso('2026-12-18T04:03:00Z'), data: { turn: 1, step: 1, usage: { outputTokens: 1_000_000 } } },
+    { type: 'turn/end', time: iso('2026-12-18T04:04:00Z'), data: { turn: 1 } },
+  ], options)
+  assert.equal(session.calls, 2)
+  assert.equal(session.records[0].time, iso('2026-12-18T02:00:00Z'))
+  close(session.records[0].cost, 8)
+  assert.equal(session.records[1].time, iso('2026-12-18T04:02:00Z'))
+  close(session.records[1].cost, 4)
+  close(session.totalCost, 12)
+  close(session.turns[0].ownCost, 12)
+})
+
+test('includes compaction summary usage, including standalone compactions', () => {
+  const session = analyzeSession({ id: 'compact', createdAt: 0 }, [
+    { type: 'request/context', time: iso('2026-12-18T02:00:00Z'), data: { provider: 'deepseek-account', model: flash } },
+    { type: 'turn/start', time: iso('2026-12-18T02:00:00Z'), data: { turn: 1 } },
+    { type: 'step/start', time: iso('2026-12-18T02:00:00Z'), data: { turn: 1, step: 1 } },
+    { type: 'compaction/start', time: iso('2026-12-18T02:00:00Z'), data: { compactionId: 'c1', turn: 1 } },
+    { type: 'compaction/summary', time: iso('2026-12-18T02:05:00Z'), data: { compactionId: 'c1', provider: 'deepseek-account', model: flash, usage: { outputTokens: 1_000_000 } } },
+    { type: 'assistant/message', time: iso('2026-12-18T02:06:00Z'), data: { turn: 1, step: 1, usage: { outputTokens: 1_000_000 } } },
+    { type: 'turn/end', time: iso('2026-12-18T02:10:00Z'), data: { turn: 1 } },
+    { type: 'compaction/start', time: iso('2026-12-18T05:00:00Z'), data: { compactionId: 'c2', turn: null } },
+    { type: 'compaction/summary', time: iso('2026-12-18T05:05:00Z'), data: { compactionId: 'c2', provider: 'deepseek-account', model: flash, usage: { outputTokens: 1_000_000 } } },
+  ], options)
+  assert.equal(session.calls, 3)
+  assert.equal(session.unpricedCalls, 0)
+  close(session.records[0].cost, 8)
+  close(session.records[1].cost, 8)
+  close(session.records[2].cost, 4)
+  close(session.totalCost, 20)
+  assert.equal(session.turns.length, 1)
+  assert.equal(session.turns[0].ownCalls, 2)
+  close(session.turns[0].ownCost, 16)
 })
 
 test('builds per-turn and cumulative costs with subagent attribution', () => {
@@ -165,4 +212,21 @@ test('rejects invalid configuration loudly', () => {
   assert.throws(() => resolveOptions({ utcOffsetMinutes: 9999 }), /utcOffsetMinutes/)
   assert.throws(() => resolveOptions({ scanCacheMs: -1 }), /scanCacheMs/)
   assert.doesNotThrow(() => resolveOptions({ prices: { custom: { cacheHit: { peak: 1, offPeak: 0.5 }, cacheMiss: { peak: 2, offPeak: 1 }, output: { peak: 4, offPeak: 2 } } }, holidays: [] }))
+})
+
+test('follows chained model aliases', () => {
+  const chained = resolveOptions({ modelAliases: { 'alias-a': 'alias-b', 'alias-b': flash } })
+  assert.equal(normalizeModel('alias-a', chained), flash)
+  close(costOfUsage('alias-a', { outputTokens: 1_000_000 }, iso('2026-12-18T02:00:00Z'), chained), 8)
+})
+
+test('day buckets follow the configured UTC offset', () => {
+  const sessions = [rootSession()]
+  const shanghai = aggregateSessions(sessions, options, iso('2026-12-18T12:00:00Z'))
+  const pacific = aggregateSessions(sessions, { ...options, utcOffsetMinutes: -480 }, iso('2026-12-18T12:00:00Z'))
+  assert.equal(shanghai.daily.at(-1).date, '2026-12-18')
+  close(shanghai.daily.at(-1).cost, 12)
+  assert.equal(pacific.daily.at(-1).date, '2026-12-18')
+  close(pacific.daily.at(-1).cost, 0)
+  close(pacific.periods.week.cost, 12)
 })

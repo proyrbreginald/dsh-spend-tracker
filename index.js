@@ -77,6 +77,13 @@ function requestLocale(req) {
   return /^en\b/i.test(value.trim()) ? 'en-US' : 'zh-CN'
 }
 
+function parseOffset(value) {
+  if (value === null || value === '') return null
+  const parsed = Number(value)
+  if (!Number.isInteger(parsed) || parsed < -840 || parsed > 840) return null
+  return parsed
+}
+
 function isSafeSessionId(value) {
   return typeof value === 'string'
     && value.length > 0
@@ -101,10 +108,16 @@ export function apply(ctx, config = {}) {
   let balanceQuerySequence = 0
 
   const readAllSessions = async () => {
-    const liveList = ctx.sessions.list()
-    const live = new Map(liveList.map(session => [session.id, session]))
     let stored = []
     let listFailed = false
+    let liveList = []
+    try {
+      liveList = ctx.sessions.list()
+    } catch (error) {
+      listFailed = true
+      warn(ctx, `live session listing failed: ${errorMessage(error)}`)
+    }
+    const live = new Map((Array.isArray(liveList) ? liveList : []).map(session => [session.id, session]))
     try {
       stored = await ctx.sessionPersistence.list()
     } catch (error) {
@@ -114,12 +127,13 @@ export function apply(ctx, config = {}) {
     const seen = new Set(live.keys())
     const folded = []
     let skipped = 0
+    const persistenceIdentity = String(ctx.sessionPersistence.identity ?? '')
     for (const snapshot of Array.isArray(stored) ? stored : []) {
       const id = snapshot?.header?.id
       if (typeof id !== 'string' || id === '') continue
       seen.add(id)
       if (live.has(id)) continue
-      const key = `stored:${String(snapshot.revision)}`
+      const key = `stored:${persistenceIdentity}:${String(snapshot.revision)}`
       const cached = analyses.get(id)
       if (cached !== undefined && cached.key === key) {
         folded.push(cached.analysis)
@@ -190,7 +204,7 @@ export function apply(ctx, config = {}) {
     return request
   }
 
-  const getBalance = async (force, locale) => {
+  const getBalance = async (force, locale, timezoneOffsetSeconds) => {
     const now = Date.now()
     if (!force && balanceCache !== null && now - balanceCache.at <= options.balanceCacheMs) {
       return { ...balanceCache.value, cached: true, stale: false }
@@ -208,7 +222,7 @@ export function apply(ctx, config = {}) {
         const result = await account.getBalance({
           version: dshVersion,
           locale,
-          timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60,
+          timezoneOffsetSeconds,
         })
         if (result === null) {
           return { status: 'signed-out', normalWallets: [], bonusWallets: [], fetchedAt: Date.now() }
@@ -240,7 +254,7 @@ export function apply(ctx, config = {}) {
     clearTimeout(timer)
     if (value === null) {
       if (balanceCache !== null) return { ...balanceCache.value, cached: true, stale: true }
-      return { status: 'loading', normalWallets: [], bonusWallets: [], fetchedAt: null, cached: false, stale: false }
+      return { status: 'failed', normalWallets: [], bonusWallets: [], fetchedAt: null, cached: false, stale: false }
     }
     return { ...value, cached: false, stale: false }
   }
@@ -264,11 +278,14 @@ export function apply(ctx, config = {}) {
       if (url.pathname === `${ROUTE_BASE}/stats`) {
         const force = url.searchParams.get('force') === '1'
         const forceBalance = url.searchParams.get('forceBalance') === '1' || force
+        const offset = parseOffset(url.searchParams.get('offset'))
+        const timezoneOffsetSeconds = offset === null ? -new Date().getTimezoneOffset() * 60 : offset * 60
         const [scanned, balance] = await Promise.all([
           scan(force),
-          getBalance(forceBalance, requestLocale(req)),
+          getBalance(forceBalance, requestLocale(req), timezoneOffsetSeconds),
         ])
-        const stats = aggregateSessions(scanned.analyses, options, Date.now())
+        const requestOptions = offset === null ? options : { ...options, utcOffsetMinutes: offset }
+        const stats = aggregateSessions(scanned.analyses, requestOptions, Date.now())
         sendJson(res, 200, {
           ok: true,
           ...stats,
@@ -308,6 +325,7 @@ export function apply(ctx, config = {}) {
   }
 
   ctx.effect(() => ctx.on('deepseek-account/signed-out', () => { balanceCache = null }), 'dsh-spend-tracker: balance cache')
+  ctx.effect(() => ctx.on('credentials/record-updated', () => { balanceCache = null }), 'dsh-spend-tracker: credential cache')
   ctx.inject(['webServer'], (webCtx) => {
     for (const suffix of ['/stats', '/session']) {
       webCtx.effect(

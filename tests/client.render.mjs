@@ -65,7 +65,8 @@ const cssSource = clientSource.match(/const STYLES = `([\s\S]*?)`/)?.[1] ?? ''
 const cssClasses = new Set([...cssSource.matchAll(/\.(dsh-spend-[A-Za-z0-9_-]+)/g)].map((match) => match[1]))
 for (const required of [
   'dsh-spend-page', 'dsh-spend-turn', 'dsh-spend-balance', 'dsh-spend-range', 'dsh-spend-panel',
-  'dsh-spend-bar', 'dsh-spend-modelRow', 'dsh-spend-sessionRow', 'dsh-spend-spinner',
+  'dsh-spend-bar', 'dsh-spend-barButton', 'dsh-spend-chartSummary', 'dsh-spend-modelRow', 'dsh-spend-sessionRow', 'dsh-spend-spinner',
+  'dsh-spend-estimateTag', 'dsh-spend-tag', 'dsh-spend-balanceRetry', 'dsh-spend-titleRow', 'dsh-spend-rangeHint',
 ]) assert.ok(cssClasses.has(required), `stylesheet defines ${required}`)
 
 const bySlot = (name) => registrations.filter((item) => item.options.name === name)
@@ -100,10 +101,11 @@ const sample = {
     week: makePeriod(24, 4, 1, '测试会话'),
     month: makePeriod(51, 6, 2, '测试会话'),
   },
-  daily: Array.from({ length: 30 }, (_, index) => ({
-    date: `2026-11-${String(20 + (index % 10)).padStart(2, '0')}`,
-    cost: index === 29 ? 24 : 0, calls: index === 29 ? 4 : 0, tokens: index === 29 ? 3_000_000 : 0, unpricedCalls: 0,
-  })),
+  daily: Array.from({ length: 30 }, (_, index) => {
+    const date = new Date(Date.UTC(2026, 11, 19 - (29 - index)))
+    const key = `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`
+    return { date: key, cost: index === 29 ? 24 : 0, calls: index === 29 ? 4 : 0, tokens: index === 29 ? 3_000_000 : 0, unpricedCalls: 0 }
+  }),
   hourly: Array.from({ length: 24 }, (_, hour) => ({ hour, cost: hour === 10 ? 16 : 0, calls: hour === 10 ? 2 : 0, tokens: hour === 10 ? 2_000_000 : 0, unpricedCalls: 0 })),
   scannedSessions: 3, skippedSessions: 0, listFailed: false,
   balance: {
@@ -126,6 +128,8 @@ function renderPage(language, snapshot) {
 
 const zhPage = renderPage('zh', { phase: 'ready', data: sample, error: null, refreshing: false, fetchedAt: Date.now() })
 assert.match(zhPage, /账户余额/)
+assert.match(zhPage, /估算/)
+assert.match(zhPage, /价格更新于 2026-12-19/)
 assert.match(zhPage, /¥12\.75/)
 assert.match(zhPage, /¥16\.0/)
 assert.match(zhPage, /¥24\.0/)
@@ -135,8 +139,12 @@ assert.match(zhPage, /近 7 天/)
 assert.match(zhPage, /近 30 天/)
 assert.match(zhPage, /费用趋势/)
 assert.match(zhPage, /模型分布/)
-assert.match(zhPage, /最近会话/)
+assert.match(zhPage, /花费最高的会话/)
 assert.match(zhPage, /测试会话/)
+assert.match(zhPage, /最高 ¥24\.0/)
+assert.match(zhPage, /悬停或点按柱子查看明细/)
+assert.match(zhPage, /dsh-spend-barButton/)
+assert.match(zhPage, /正数低于 ¥0\.05 显示为/)
 assert.match(zhPage, /aria-pressed="true"/)
 assert.match(zhPage, /aria-label="/)
 assert.doesNotMatch(zhPage, /\{calls\}|\{cost\}|\{total\}/)
@@ -146,7 +154,8 @@ assert.match(enPage, /Account balance/)
 assert.match(enPage, /Last 7 days/)
 assert.match(enPage, /Spending trend/)
 assert.match(enPage, /By model/)
-assert.match(enPage, /Recent sessions/)
+assert.match(enPage, /Top sessions by spend/)
+assert.match(enPage, /Hover or tap a bar for details/)
 assert.match(enPage, /Updated/)
 
 const signedOut = renderPage('zh', {
@@ -155,6 +164,37 @@ const signedOut = renderPage('zh', {
 })
 assert.match(signedOut, /未登录 DeepSeek 账号/)
 assert.match(signedOut, /在设置中登录/)
+
+const failedBalance = renderPage('zh', {
+  phase: 'ready', error: null, refreshing: false, fetchedAt: Date.now(),
+  data: { ...sample, balance: { status: 'failed', normalWallets: [], bonusWallets: [], fetchedAt: null } },
+})
+assert.match(failedBalance, /余额读取失败/)
+assert.match(failedBalance, /dsh-spend-balanceRetry/)
+
+const staleBalance = renderPage('zh', {
+  phase: 'ready', error: null, refreshing: false, fetchedAt: Date.now(),
+  data: { ...sample, balance: { ...sample.balance, stale: true } },
+})
+assert.match(staleBalance, /余额可能已过期/)
+
+const unpriced = renderPage('zh', {
+  phase: 'ready', error: null, refreshing: false, fetchedAt: Date.now(),
+  data: {
+    ...sample,
+    periods: {
+      ...sample.periods,
+      week: {
+        ...sample.periods.week,
+        cost: 0, calls: 2, unpricedCalls: 2,
+        models: [{ model: 'unpriced', label: 'Unpriced', cost: 0, calls: 2, tokens: 1000, unpricedCalls: 2 }],
+      },
+    },
+  },
+})
+assert.match(unpriced, /2 次未定价/)
+assert.match(unpriced, /—/)
+assert.match(unpriced, /未定价/)
 
 const stale = renderPage('zh', { phase: 'ready', data: sample, error: 'offline', refreshing: false, fetchedAt: Date.now() })
 assert.match(stale, /刷新失败/)
@@ -181,16 +221,16 @@ const turnReady = renderTurn('zh', {
   data: { sessionId: 'session-1', turns: [{ turn: 1, cost: 16.04, cumulativeCost: 24.04, calls: 4, tokens: 3_000_000, unpricedCalls: 0 }] },
 })
 assert.match(turnReady, /本轮/)
-assert.match(turnReady, /会话累计/)
-assert.match(turnReady, /¥16\.0/)
-assert.match(turnReady, /¥24\.0/)
-assert.match(turnReady, /aria-label="本轮费用 ¥16\.0，会话累计 ¥24\.0"/)
+assert.match(turnReady, /截至本轮累计/)
+assert.match(turnReady, /≈¥16\.0/)
+assert.match(turnReady, /≈¥24\.0/)
+assert.match(turnReady, /aria-label="估算本轮费用 ¥16\.0，估算截至本轮累计 ¥24\.0"/)
 const turnEn = renderTurn('en', {
   phase: 'ready', loading: false, error: null, fetchedAt: Date.now(),
   data: { sessionId: 'session-1', turns: [{ turn: 1, cost: 16.04, cumulativeCost: 24.04, calls: 4, tokens: 3_000_000, unpricedCalls: 0 }] },
 })
 assert.match(turnEn, /This turn/)
-assert.match(turnEn, /Session total/)
+assert.match(turnEn, /Total through this turn/)
 const turnLoading = renderTurn('zh', { phase: 'loading', loading: true, error: null, fetchedAt: 0, data: null })
 assert.match(turnLoading, /费用计算中/)
 const turnError = renderTurn('zh', { phase: 'error', loading: false, error: 'offline', fetchedAt: 0, data: null })
@@ -201,6 +241,12 @@ const turnTiny = renderTurn('zh', {
   data: { sessionId: 'session-1', turns: [{ turn: 1, cost: 0.02, cumulativeCost: 0.02, calls: 1, tokens: 100, unpricedCalls: 0 }] },
 })
 assert.match(turnTiny, /&lt;¥0\.1/)
+const turnSingle = renderTurn('zh', {
+  phase: 'ready', loading: false, error: null, fetchedAt: Date.now(),
+  data: { sessionId: 'session-1', turns: [{ turn: 1, cost: 0.16, cumulativeCost: 0.16, calls: 1, tokens: 100, unpricedCalls: 0 }] },
+})
+assert.doesNotMatch(turnSingle, />截至本轮累计</)
+assert.match(turnSingle, /≈¥0\.2/)
 assert.ok(cssSource.includes('@container'), 'uses container queries for narrow layouts')
 assert.ok(cssSource.includes('--dsw-alias-'), 'uses host theme tokens')
 

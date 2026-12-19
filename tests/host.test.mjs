@@ -55,6 +55,7 @@ function createHarness(input = {}) {
   const live = input.live || []
   const stored = input.stored || []
   const failingStoredIds = new Set(input.failingStoredIds || [])
+  const liveListError = input.liveListError === true
   const account = input.account
   const routes = new Map()
   const warnings = []
@@ -68,7 +69,9 @@ function createHarness(input = {}) {
   const ctx = {
     logger: { warn: (...args) => warnings.push(args.join(' ')) },
     sessions: {
-      list: () => live.map((entry) => ({
+      list: () => {
+        if (liveListError) throw new Error('live list failed')
+        return live.map((entry) => ({
         id: entry.id,
         header: entry.header,
         seq: entry.events.length,
@@ -76,7 +79,8 @@ function createHarness(input = {}) {
           counts.liveRead += 1
           return entry.events.slice()
         },
-      })),
+        }))
+      },
     },
     sessionPersistence: {
       list: async () => {
@@ -193,6 +197,30 @@ test('registers authenticated routes and returns full statistics with balance', 
   assert.equal(world.counts.open, 1)
   assert.equal(world.counts.close, 1)
   assert.equal(world.routes.get('/plugins/dsh-spend-tracker/stats').auth, 'required')
+})
+
+test('applies the browser day offset from the stats query', async () => {
+  const account = makeAccount()
+  const world = createHarness({
+    live: [{ id: 'live', header: { id: 'live', createdAt: 0 }, events: liveEvents() }],
+    account,
+  })
+  const { res, json } = await world.run('/plugins/dsh-spend-tracker/stats?offset=-300')
+  assert.equal(res.statusCode, 200)
+  assert.equal(json.timezoneOffsetMinutes, -300)
+  assert.equal(account.calls.metadata.timezoneOffsetSeconds, -300 * 60)
+})
+
+test('degrades to stored sessions when the live session list fails', async () => {
+  const world = createHarness({
+    stored: [storedChild()],
+    liveListError: true,
+  })
+  const { res, json } = await world.run('/plugins/dsh-spend-tracker/stats')
+  assert.equal(res.statusCode, 200)
+  assert.equal(json.listFailed, true)
+  close(json.periods.today.cost, childCost)
+  assert.ok(world.warnings.some((line) => line.includes('live session listing failed')))
 })
 
 test('serves per-turn costs with subagent attribution and rejects unknown sessions', async () => {
